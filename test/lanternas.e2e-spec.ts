@@ -203,6 +203,12 @@ describe('My Little Pier 2.0 with PostgreSQL', () => {
     const players = Array.from({ length: 22 }, (_, i) => ({
       id: randomUUID(),
       name: 'Top ' + (i + 1),
+      avatar:
+        i === 0
+          ? 'https://lh3.googleusercontent.com/sample-test-avatar'
+          : i === 1
+            ? 'https://example.test/test-avatar'
+            : null,
       provider: 'GOOGLE_PLAY' as const,
       providerUserId: randomUUID(),
     }));
@@ -234,7 +240,14 @@ describe('My Little Pier 2.0 with PostgreSQL', () => {
         const entries = rows.filter((x) => x.board === board);
         expect(entries).toHaveLength(20);
         expect(entries.map((x) => x.place)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
-        expect(entries[0]).toMatchObject({ name: 'Top 1', score, day: '2025-01-01' });
+        expect(entries[0]).toMatchObject({
+          name: 'Top 1',
+          score,
+          day: '2025-01-01',
+          avatar: players[0].avatar,
+        });
+        expect(entries[1]).toMatchObject({ avatar: null });
+        expect(entries[2]).toMatchObject({ avatar: null });
         expect(entries[19]).toMatchObject({ name: 'Top 20', score, day: '2025-01-20' });
       }
     } finally {

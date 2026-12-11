@@ -1,7 +1,14 @@
 import { Controller, Get, Header } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 
-type Entry = { board: string; name: string; place: number; score: number; day: string };
+type Entry = {
+  board: string;
+  name: string;
+  place: number;
+  score: number;
+  day: string;
+  avatar: string | null;
+};
 
 @Controller('pier/rankings')
 export class PierRankingsController {
@@ -38,9 +45,25 @@ export class PierRankingsController {
         SELECT *, (row_number() OVER (PARTITION BY board ORDER BY score DESC, achieved ASC NULLS LAST, "playerId"))::int AS place
         FROM scores
       )
-      SELECT board, name, place, score, COALESCE(to_char(achieved,'YYYY-MM-DD'),'') AS day
+      SELECT board, name, avatar, place, score, COALESCE(to_char(achieved,'YYYY-MM-DD'),'') AS day
       FROM positions JOIN players ON players.id=positions."playerId"
       WHERE place<=20 ORDER BY board, place`;
-    return { items };
+    return { items: items.map((row) => ({ ...row, avatar: publicPortrait(row.avatar) })) };
+  }
+}
+
+function publicPortrait(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      /(^|\.)(googleusercontent\.com|ggpht\.com)$/.test(url.hostname)
+      ? url.href
+      : null;
+  } catch {
+    return null;
   }
 }

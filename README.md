@@ -116,7 +116,7 @@ A reserva usa `POST /pier/bait/ad` ou `POST /rewards/guest/ad` com o marco dispo
 
 O barco conquistado na terceira encomenda da ilha inicial habilita `sail1` e `sail0` em `POST /pier/action`. A Ilha das Lanternas usa os postos 3–5, as espécies 6–10 e o snapshot v12. `lanternStory` entrega pescado para uma das quatro encomendas da história. A quarta exige um exemplar raro e concede a Bússola das Brumas. `lanternDaily` inicia a encomenda do dia e `lanternDeliver` registra uma entrega parcial ou completa. A espécie do dia alterna entre os peixes dos postos liberados quando a encomenda foi aberta. Uma entrega em andamento continua válida após a virada do dia. O cardume em `GET /pier/school` já leva em conta o posto liberado, o período do dia e o clima.
 
-Qualquer jogador pode consultar `GET /pier/rankings`. A resposta lista até vinte contas por categoria, com posição, nome, pontuação e data. Os critérios são o total de peixes, as fotos distintas do álbum e o maior comprimento em centímetros. Em caso de empate, quem atingiu a marca antes fica à frente.
+Qualquer jogador pode consultar `GET /pier/rankings`. A resposta lista até vinte contas por categoria, com posição, nome, pontuação e data. O campo opcional `avatar` contém a URL HTTPS do retrato público do Play Games, ou `null` quando não há foto. Os critérios são o total de peixes, as fotos distintas do álbum e o maior comprimento em centímetros. Em caso de empate, quem atingiu a marca antes fica à frente.
 
 ### Caixa de iscas da versão 1.9
 
