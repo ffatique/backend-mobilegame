@@ -1,3 +1,4 @@
+import { PierRankingsController } from '../pier/pier-rankings.controller';
 import { PierController, PierJobController } from '../pier/pier.controller';
 import { PierService } from '../pier/pier.service';
 import { Module } from '@nestjs/common';
@@ -7,7 +8,7 @@ import { UsersService } from './users.service';
 
 @Module({
   imports: [AuthModule],
-  controllers: [UsersController, PierController, PierJobController],
+  controllers: [PierRankingsController, UsersController, PierController, PierJobController],
   providers: [UsersService, PierService],
   exports: [UsersService],
 })

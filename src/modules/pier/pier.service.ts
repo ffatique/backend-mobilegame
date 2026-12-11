@@ -1,5 +1,7 @@
+import { gemOffer, reserveGemAd } from './gem-offers';
 import {
   BadRequestException,
+  HttpException,
   ConflictException,
   Injectable,
   Logger,
@@ -13,11 +15,13 @@ import {
   type ActionDto,
   type WardrobeDto,
   wardrobePrices,
+  gearSlot,
 } from './pier.dto';
 
 import {
   FishingProgress,
   nightAt,
+  skyAt,
   specimen,
   type Specimen,
   type Outcome,
@@ -38,19 +42,31 @@ const publicFields = { id: true, name: true, avatar: true } as const;
 export class PierService {
   constructor(private readonly db: PrismaService) {}
 
-  private async load(tx: Prisma.TransactionClient, id: string) {
+  private async load(tx: Prisma.TransactionClient, id: string, v2: boolean) {
     await tx.$executeRaw`INSERT INTO pier_saves ("playerId") VALUES (${id}::uuid) ON CONFLICT DO NOTHING`;
-    await tx.$queryRaw`SELECT "playerId" FROM pier_saves WHERE "playerId"=${id}::uuid FOR UPDATE`;
-    await tx.$executeRaw`UPDATE pier_saves SET bait=12, day=(statement_timestamp() AT TIME ZONE 'UTC')::date
+    const [locked] = await tx.$queryRaw<
+      { economyVersion: number; bonusBait: number }[]
+    >`SELECT "economyVersion", "bonusBait" FROM pier_saves WHERE "playerId"=${id}::uuid FOR UPDATE`;
+    if (locked.economyVersion === 2 && !v2)
+      throw new HttpException('Update My Little Pier to continue this save', 426);
+    if (v2 && locked.economyVersion === 1) {
+      const refund = Math.ceil(locked.bonusBait / 3);
+      if (refund) await tx.user.update({ where: { id }, data: { gems: { increment: refund } } });
+      await tx.pierSave.update({
+        where: { playerId: id },
+        data: { economyVersion: 2, bonusBait: 0, bait: 0 },
+      });
+    }
+    await tx.$executeRaw`UPDATE pier_saves SET bait=CASE WHEN "economyVersion"=1 THEN 12 ELSE 0 END, day=(statement_timestamp() AT TIME ZONE 'UTC')::date
       WHERE "playerId"=${id}::uuid AND day < (statement_timestamp() AT TIME ZONE 'UTC')::date`;
     await tx.$executeRaw`INSERT INTO pier_activity_days ("playerId",day)
       VALUES (${id}::uuid,(statement_timestamp() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING`;
     return tx.pierSave.findUniqueOrThrow({ where: { playerId: id } });
   }
 
-  async state(id: string) {
+  async state(id: string, v2 = false) {
     return this.db.$transaction(async (tx) => {
-      const save = await this.load(tx, id);
+      const save = await this.load(tx, id, v2);
       const profile = await tx.user.findUniqueOrThrow({
         where: { id },
         select: { ...publicFields, coins: true, gems: true },
@@ -62,7 +78,7 @@ export class PierService {
         ...save,
         ...profile,
         bait: save.bait + save.bonusBait,
-        adSlots: Math.max(0, 3 - used),
+        adSlots: Math.max(0, (v2 ? 4 : 3) - used),
         day: save.day.toISOString().slice(0, 10),
       };
     });
@@ -82,31 +98,41 @@ export class PierService {
       WHERE "playerId"=${id}::uuid AND outcome IS NULL AND "openedAt" <= now()-interval '3 minutes'`;
   }
 
-  async school(id: string) {
+  async school(id: string, v2 = false) {
     return this.db.$transaction(async (tx) => {
-      const save = await this.load(tx, id),
+      const save = await this.load(tx, id, v2),
         progress = new FishingProgress(save.snapshot);
       await this.expire(tx, id);
       let rows = await tx.$queryRaw<
         Specimen[]
       >`SELECT * FROM pier_schools WHERE "playerId"=${id}::uuid ORDER BY station,species,slot`;
-      if (!rows.length) {
-        rows = [];
-        for (const [station, species, residents, visitors] of [
-          [0, 0, 4, 0],
-          [0, 2, 1, 2],
-          [1, 1, 3, 2],
-          [1, 3, 1, 0],
-          [2, 4, 3, 2],
-          [2, 5, 1, 0],
-        ]) {
-          const count = residents + (visitors && randomInt(2) ? visitors : 0);
-          for (let slot = 0; slot < count; slot++) {
-            const fish = specimen(species, slot, station);
-            rows.push(fish);
-          }
-        }
-        await this.putFish(tx, id, rows);
+      const roster =
+        progress.island === 1
+          ? [
+              [3, 6, 3, 0],
+              [4, 7, 3, 0],
+              [4, 8, 3, 0],
+              [5, 9, 3, 0],
+              [5, 10, 3, 0],
+            ]
+          : [
+              [0, 0, 4, 0],
+              [0, 2, 1, 2],
+              [1, 1, 3, 2],
+              [1, 3, 1, 0],
+              [2, 4, 3, 2],
+              [2, 5, 1, 0],
+            ];
+      const additions: Specimen[] = [];
+      for (const [station, species, residents, visitors] of roster) {
+        if (rows.some((f) => f.station === station && f.species === species)) continue;
+        const count = residents + (visitors && randomInt(2) ? visitors : 0);
+        for (let slot = 0; slot < count; slot++)
+          additions.push(specimen(species, slot, station, save.lure));
+      }
+      if (additions.length) {
+        await this.putFish(tx, id, additions);
+        rows = rows.concat(additions);
       }
       const now = new Date(),
         night = nightAt(now);
@@ -115,26 +141,29 @@ export class PierService {
       >`SELECT id FROM pier_attempts WHERE "playerId"=${id}::uuid AND outcome IS NULL`;
       return {
         night,
+        sky: skyAt(now),
         serverTime: now.toISOString(),
         revision: save.revision,
         active: active[0]?.id,
         items: rows.filter(
-          (f) => progress.unlocked(f.station) && this.available(f, progress, night),
+          (f) => progress.unlocked(f.station) && this.available(f, progress, night, skyAt(now)),
         ),
       };
     });
   }
 
-  private available(fish: Specimen, p: FishingProgress, night: boolean) {
+  private available(fish: Specimen, p: FishingProgress, night: boolean, sky: number) {
+    if (fish.species === 8) return night || sky === 1;
+    if (fish.species === 10) return !night && sky !== 1;
     if (fish.species === 3 || fish.species === 5)
       return (fish.species === 5) === night && p.pass(fish.station) >= 3;
     return true;
   }
 
-  async cast(id: string, dto: CastDto) {
+  async cast(id: string, dto: CastDto, v2 = false) {
     return this.db
       .$transaction(async (tx) => {
-        const state = await this.load(tx, id),
+        const state = await this.load(tx, id, v2),
           p = new FishingProgress(state.snapshot);
         await this.expire(tx, id);
         const [prior] = await tx.$queryRaw<
@@ -149,9 +178,9 @@ export class PierService {
         const [open] = await tx.$queryRaw<
           Attempt[]
         >`SELECT id FROM pier_attempts WHERE "playerId"=${id}::uuid AND outcome IS NULL`;
-        if (!state.bait && !state.bonusBait)
+        if (!v2 && !state.bait && !state.bonusBait)
           throw new ConflictException({ code: 'OUT_OF_BAIT', message: 'Out of bait' });
-        if (open || !p.unlocked(dto.station))
+        if (open || !p.unlocked(dto.station) || (v2 && dto.station !== p.activeStation))
           throw new ConflictException('Cast unavailable');
         let fish: Specimen | undefined;
         const night = nightAt(new Date());
@@ -159,30 +188,36 @@ export class PierService {
           [fish] = await tx.$queryRaw<
             Specimen[]
           >`SELECT * FROM pier_schools WHERE "playerId"=${id}::uuid AND id=${dto.fishId}::uuid AND station=${dto.station}`;
-          if (!fish || !this.available(fish, p, night))
+          if (!fish || !this.available(fish, p, night, skyAt(new Date())))
             throw new ConflictException('Reload school');
         }
         if (!p.hasRoom(fish?.percentile ?? 0)) throw new ConflictException('Basket full');
-        await tx.$executeRaw`INSERT INTO pier_attempts ("playerId",id,station,"fishId",species,rare,percentile,length,grams,"passAvailable")
+        await tx.$executeRaw`INSERT INTO pier_attempts ("playerId",id,station,"fishId",species,rare,percentile,length,grams,"passAvailable", version)
         VALUES (${id}::uuid,${dto.key}::uuid,${dto.station},${fish?.id ?? null}::uuid,${fish?.species ?? null},${fish?.rare ?? null},
-        ${fish?.percentile ?? null},${fish?.length ?? null},${fish?.grams ?? null},${dto.station === 1 ? !night : night})`;
-        await tx.pierSave.update({
-          where: { playerId: id },
-          data: state.bait ? { bait: { decrement: 1 } } : { bonusBait: { decrement: 1 } },
-        });
-        return { id: dto.key, outcome: null, bait: state.bait + state.bonusBait - 1, paid: true };
+        ${fish?.percentile ?? null},${fish?.length ?? null},${fish?.grams ?? null},${dto.station === 1 ? !night : night},${v2 ? 2 : 1})`;
+        if (!v2)
+          await tx.pierSave.update({
+            where: { playerId: id },
+            data: state.bait ? { bait: { decrement: 1 } } : { bonusBait: { decrement: 1 } },
+          });
+        return {
+          id: dto.key,
+          outcome: null,
+          bait: v2 ? 0 : state.bait + state.bonusBait - 1,
+          opened: true,
+        };
       })
       .then((result) => {
-        if ('paid' in result)
-          Logger.log({ event: 'pier.cast.paid', player: id, attempt: dto.key, fish: dto.fishId });
+        if ('opened' in result)
+          Logger.log({ event: 'pier.cast.opened', player: id, attempt: dto.key, fish: dto.fishId });
         return result;
       });
   }
 
-  async finish(id: string, dto: FinishDto) {
+  async finish(id: string, dto: FinishDto, v2 = false) {
     return this.db
       .$transaction(async (tx) => {
-        const state = await this.load(tx, id),
+        const state = await this.load(tx, id, v2),
           p = new FishingProgress(state.snapshot);
         await this.expire(tx, id);
         const [a] = await tx.$queryRaw<
@@ -201,7 +236,7 @@ export class PierService {
           return {
             outcome: a.outcome,
             newRecord: a.newRecord,
-            offer: a.outcome === 'caught' ? await this.adOffer(tx, id, state.day) : 0,
+            offer: !v2 && a.outcome === 'caught' ? await this.adOffer(tx, id, state.day) : 0,
           };
         }
         const now = new Date();
@@ -230,7 +265,7 @@ export class PierService {
             },
           });
           await tx.$executeRaw`DELETE FROM pier_schools WHERE id=${f.id}::uuid`;
-          await this.putFish(tx, id, [specimen(f.species, f.slot, f.station)]);
+          await this.putFish(tx, id, [specimen(f.species, f.slot, f.station, state.lure)]);
         }
         p.advance(
           a.station,
@@ -247,7 +282,13 @@ export class PierService {
         return {
           outcome,
           newRecord: record,
-          offer: outcome === 'caught' ? await this.adOffer(tx, id, state.day) : 0,
+          offer: v2
+            ? outcome === 'abandoned'
+              ? 0
+              : (await gemOffer(tx, { playerId: id }, true)).milestone
+            : outcome === 'caught'
+              ? await this.adOffer(tx, id, state.day)
+              : 0,
           closed: true,
         };
       })
@@ -263,9 +304,9 @@ export class PierService {
       });
   }
 
-  async action(id: string, dto: ActionDto) {
+  async action(id: string, dto: ActionDto, v2 = false) {
     return this.db.$transaction(async (tx) => {
-      const state = await this.load(tx, id);
+      const state = await this.load(tx, id, v2);
       if (state.mutation === dto.key) return { revision: state.revision };
       await this.expire(tx, id);
       const [active] = await tx.$queryRaw<
@@ -273,6 +314,8 @@ export class PierService {
       >`SELECT id FROM pier_attempts WHERE "playerId"=${id}::uuid AND outcome IS NULL`;
       if (active || state.revision !== dto.revision) throw new ConflictException('Reload progress');
       const p = new FishingProgress(state.snapshot);
+      if (!v2 && (dto.action.startsWith('sail') || dto.action.startsWith('lantern')))
+        throw new ConflictException('Update required');
       p.act(dto.action, new Date());
       return tx.pierSave.update({
         where: { playerId: id },
@@ -282,37 +325,62 @@ export class PierService {
     });
   }
 
-  async baitReceipt(id: string, key: string) {
+  async baitReceipt(id: string, key: string, v2 = false) {
     const ticket = await this.db.baitOperation.findFirst({
       where: { id: key, playerId: id, kind: 'ad' },
-      select: { baitGranted: true },
+      select: { baitGranted: true, gemsGranted: true, transactionId: true },
     });
-    return { granted: !!ticket?.baitGranted, baitGranted: ticket?.baitGranted ?? 0 };
+    return v2
+      ? {
+          granted: !!(ticket?.baitGranted || ticket?.gemsGranted),
+          closed: !!ticket?.transactionId,
+          baitGranted: ticket?.baitGranted ?? 0,
+          gemsGranted: ticket?.gemsGranted ?? 0,
+        }
+      : { granted: !!ticket?.baitGranted, baitGranted: ticket?.baitGranted ?? 0 };
   }
 
-  async baitOffer(id: string) {
+  async baitOffer(id: string, v2 = false) {
     return this.db.$transaction(async (tx) => {
-      const save = await this.load(tx, id);
-      const used = await tx.baitOperation.count({ where: { playerId: id, kind: 'ad', day: save.day } });
-      return { slots: Math.max(0, 3 - used), milestone: await this.adOffer(tx, id, save.day, true) };
+      const save = await this.load(tx, id, v2);
+      const used = await tx.baitOperation.count({
+        where: { playerId: id, kind: 'ad', day: save.day },
+      });
+      if (v2) return gemOffer(tx, { playerId: id });
+      return {
+        slots: Math.max(0, 3 - used),
+        milestone: await this.adOffer(tx, id, save.day, true),
+      };
     });
   }
 
-  private async adOffer(tx: Prisma.TransactionClient, id: string, day: Date, includeSkipped = false) {
+  private async adOffer(
+    tx: Prisma.TransactionClient,
+    id: string,
+    day: Date,
+    includeSkipped = false,
+  ) {
     const count = await tx.pierCatch.count({ where: { playerId: id } });
-    const milestone = includeSkipped ? count - count % 5 : count;
+    const milestone = includeSkipped ? count - (count % 5) : count;
     if (!milestone || milestone % 5) return 0;
     const used = await tx.baitOperation.count({ where: { playerId: id, kind: 'ad', day } });
     if (used >= 3) return 0;
     const opened = await tx.baitOperation.findUnique({
-      where: { playerId_milestone: { playerId: id, milestone } },
+      where: { playerId_milestone_version: { playerId: id, milestone, version: 1 } },
     });
     return opened ? 0 : milestone;
   }
 
-  async baitOperation(id: string, key: string, kind: 'ad' | 'purchase', milestone?: number) {
+  async baitOperation(
+    id: string,
+    key: string,
+    kind: 'ad' | 'purchase',
+    milestone?: number,
+    v2 = false,
+  ) {
     return this.db.$transaction(async (tx) => {
-      const state = await this.load(tx, id);
+      const state = await this.load(tx, id, v2);
+      if (v2 && kind === 'ad') return reserveGemAd(tx, { playerId: id }, key, milestone!);
       const prior = await tx.baitOperation.findUnique({ where: { id: key } });
       if (prior) {
         if (
@@ -323,6 +391,7 @@ export class PierService {
           throw new ConflictException('Operation already used');
         return { ticket: key };
       }
+      if (v2) throw new ConflictException('Bait is permanent equipment');
       if (kind === 'ad') {
         const count = await tx.pierCatch.count({ where: { playerId: id } });
         if (!milestone || milestone % 5 !== 0 || milestone !== Math.floor(count / 5) * 5)
@@ -333,7 +402,7 @@ export class PierService {
         if (
           used >= 3 ||
           (await tx.baitOperation.findUnique({
-            where: { playerId_milestone: { playerId: id, milestone } },
+            where: { playerId_milestone_version: { playerId: id, milestone, version: 1 } },
           }))
         )
           throw new ConflictException('Offer already used');
@@ -355,10 +424,12 @@ export class PierService {
     });
   }
 
-  async wardrobe(id: string, { item, action }: WardrobeDto) {
+  async wardrobe(id: string, { item, action }: WardrobeDto, v2 = false) {
     return this.db.$transaction(async (tx) => {
-      const save = await this.load(tx, id);
-      const slot = item === 'hat' ? 'hat' : 'outfit';
+      const save = await this.load(tx, id, v2);
+      if (!v2 && !['hat', 'shirt', 'overalls'].includes(item))
+        throw new ConflictException('Update required');
+      const slot = gearSlot(item);
       if (action === 'buy' && !save.owned.includes(item)) {
         const gems = wardrobePrices[item];
         const paid = await tx.user.updateMany({
@@ -380,7 +451,7 @@ export class PierService {
       }
       const wardrobe = await tx.pierSave.findUniqueOrThrow({
         where: { playerId: id },
-        select: { owned: true, outfit: true, hat: true },
+        select: { owned: true, outfit: true, hat: true, shoes: true, rodSkin: true, lure: true },
       });
       const wallet = await tx.user.findUniqueOrThrow({ where: { id }, select: { gems: true } });
       return { ...wardrobe, ...wallet };
@@ -394,7 +465,7 @@ export class PierService {
         .$transaction(async (tx) => {
           const updated =
             await tx.$executeRaw`UPDATE pier_saves SET bait=12, day=(statement_timestamp() AT TIME ZONE 'UTC')::date
-      WHERE day < (statement_timestamp() AT TIME ZONE 'UTC')::date`;
+      WHERE "economyVersion"=1 AND day < (statement_timestamp() AT TIME ZONE 'UTC')::date`;
           const duration = Date.now() - start;
           await tx.$executeRaw`INSERT INTO pier_refills (accounts,duration_ms) VALUES (${updated},${duration})`;
           return { updated };
