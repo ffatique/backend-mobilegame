@@ -152,17 +152,21 @@ model PierActivityDay {
 }
 
 model PierSave {
-  owned     String[] @default([])
-  outfit    String?
-  hat       String?
-  playerId  String   @id @db.Uuid
-  player    User     @relation(fields: [playerId], references: [id], onDelete: Cascade)
-  snapshot  String   @default("") @db.Text
-  revision  Int      @default(0)
-  mutation  String?  @db.Uuid
-  bonusBait Int      @default(0)
-  bait      Int      @default(12)
-  day       DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC')::date")) @db.Date
+  economyVersion Int      @default(1)
+  shoes          String?
+  rodSkin        String?
+  lure           String?
+  owned          String[] @default([])
+  outfit         String?
+  hat            String?
+  playerId       String   @id @db.Uuid
+  player         User     @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  snapshot       String   @default("") @db.Text
+  revision       Int      @default(0)
+  mutation       String?  @db.Uuid
+  bonusBait      Int      @default(0)
+  bait           Int      @default(12)
+  day            DateTime @default(dbgenerated("(now() AT TIME ZONE 'UTC')::date")) @db.Date
 
   @@index([day])
   @@map("pier_saves")
@@ -197,6 +201,8 @@ model PierCatch {
 }
 
 model BaitOperation {
+  version       Int      @default(1)
+  gemsGranted   Int      @default(0)
   id            String   @id @db.Uuid
   playerId      String?  @db.Uuid
   installation  String?  @db.Char(64)
@@ -208,8 +214,8 @@ model BaitOperation {
   transactionId String?  @unique
   baitGranted   Int      @default(0)
 
-  @@unique([playerId, milestone])
-  @@unique([installation, session, milestone])
+  @@unique([playerId, milestone, version])
+  @@unique([installation, session, milestone, version])
   @@index([installation, day], map: "bait_operations_guest_quota")
   @@index([playerId, day, kind], map: "bait_operations_quota")
   @@map("bait_operations")
@@ -232,6 +238,7 @@ model PierSwimmer {
 }
 
 model PierAttempt {
+  version       Int       @default(1)
   playerId      String    @db.Uuid
   player        User      @relation(fields: [playerId], references: [id], onDelete: Cascade)
   id            String    @db.Uuid
@@ -260,4 +267,30 @@ model PierRefill {
   durationMs Int      @map("duration_ms")
 
   @@map("pier_refills")
+}
+
+model PierGuestWallet {
+  installation String          @id @db.Char(64)
+  gems         Int             @default(0)
+  plays        Int             @default(0)
+  owned        String[]        @default([])
+  outfit       String?
+  hat          String?
+  shoes        String?
+  rodSkin      String?
+  lure         String?
+  receipts     PierGuestPlay[]
+
+  @@map("pier_guest_wallets")
+}
+
+model PierGuestPlay {
+  completedAt  DateTime        @default(now()) @db.Timestamptz(6)
+  installation String          @db.Char(64)
+  session      String          @db.Uuid
+  id           String          @db.Uuid
+  wallet       PierGuestWallet @relation(fields: [installation], references: [installation], onDelete: Cascade)
+
+  @@id([installation, id])
+  @@map("pier_guest_plays")
 }

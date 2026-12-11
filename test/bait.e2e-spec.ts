@@ -71,7 +71,7 @@ describe('Bait economy with PostgreSQL', () => {
       if (count % 5 || count === 20) continue;
       const key = randomUUID();
       const offer = () =>
-        request(app.getHttpServer()).get('/pier/bait/offer').set('Authorization', auth);
+        request(app.getHttpServer()).get('/pier/bait/offer').set('Authorization', auth).expect(200);
       expect((await offer()).body.milestone).toBe(count);
       await post('bait/ad', { key, milestone: count }).expect(201);
       expect((await offer()).body.milestone).toBe(0);

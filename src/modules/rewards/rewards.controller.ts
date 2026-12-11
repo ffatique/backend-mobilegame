@@ -1,8 +1,20 @@
-import { Body, Controller, Get, Headers, HttpCode, HttpStatus, ParseIntPipe, ParseUUIDPipe, Param, Post, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  ParseIntPipe,
+  ParseUUIDPipe,
+  Param,
+  Post,
+  Req,
+} from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { IsUUID } from 'class-validator';
-import { AdTicketDto, BaitPurchaseDto } from '../pier/pier.dto';
+import { AdTicketDto, BaitPurchaseDto, WardrobeDto } from '../pier/pier.dto';
 import { RewardsService } from './rewards.service';
 
 /**
@@ -20,28 +32,52 @@ class GuestTicketDto extends AdTicketDto {
   @IsUUID() session!: string;
 }
 
+class GuestPlayDto extends BaitPurchaseDto {
+  @IsUUID() session!: string;
+}
+
 @Controller('rewards')
 export class RewardsController {
   constructor(private readonly rewards: RewardsService) {}
 
-  @Get('guest/availability') availability(@Headers('authorization') token?: string) {
-    return this.rewards.guestAvailability(token);
+  @Post('guest/play') play(@Headers('authorization') token: string, @Body() dto: GuestPlayDto) {
+    return this.rewards.guestPlay(token, dto.key, dto.session);
+  }
+
+  @Post('guest/wardrobe') wardrobe(
+    @Headers('authorization') token: string,
+    @Body() dto: WardrobeDto,
+  ) {
+    return this.rewards.guestWardrobe(token, dto);
+  }
+
+  @Get('guest/availability') availability(
+    @Headers('x-pier-version') version: string,
+    @Headers('authorization') token?: string,
+  ) {
+    return this.rewards.guestAvailability(token, version === '2');
   }
   @Get('guest/offer/:session/:milestone') async guestOffer(
+    @Headers('x-pier-version') version: string,
     @Headers('authorization') token: string,
     @Param('session', ParseUUIDPipe) session: string,
     @Param('milestone', ParseIntPipe) milestone: number,
   ) {
-    return this.rewards.guestOffer(token, session, milestone);
+    return this.rewards.guestOffer(token, session, milestone, version === '2');
   }
-  @Post('guest/ad') reserve(@Headers('authorization') token: string, @Body() dto: GuestTicketDto) {
-    return this.rewards.guestTicket(token, dto.key, dto.session, dto.milestone);
+  @Post('guest/ad') reserve(
+    @Headers('x-pier-version') version: string,
+    @Headers('authorization') token: string,
+    @Body() dto: GuestTicketDto,
+  ) {
+    return this.rewards.guestTicket(token, dto.key, dto.session, dto.milestone, version === '2');
   }
   @Post('guest/status') status(
+    @Headers('x-pier-version') version: string,
     @Headers('authorization') token: string,
     @Body() dto: BaitPurchaseDto,
   ) {
-    return this.rewards.guestStatus(token, dto.key);
+    return this.rewards.guestStatus(token, dto.key, version === '2');
   }
 
   @SkipThrottle()
