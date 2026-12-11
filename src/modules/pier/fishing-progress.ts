@@ -80,6 +80,9 @@ export class FishingProgress {
       ? this.get(38) === 3 && station - 3 <= this.get(71)
       : station === 0 || this.get(station === 1 ? 6 : 13) === 1;
   }
+  get rodRange() {
+    return [4, 6, 8][this.get(12)] ?? 4;
+  }
   get activeStation() {
     return this.island * 3 + (this.get(14) ? 2 : this.get(7) ? 1 : 0);
   }

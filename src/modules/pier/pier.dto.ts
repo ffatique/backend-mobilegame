@@ -1,4 +1,15 @@
-import { IsIn, IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
+import {
+  IsArray,
+  ArrayMinSize,
+  ArrayMaxSize,
+  IsNumber,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsUUID,
+  Max,
+  Min,
+} from 'class-validator';
 export class FriendDto {
   @IsIn(['send', 'accept', 'decline']) action!: string;
 }
@@ -46,7 +57,24 @@ export class WardrobeDto {
   @IsIn(['buy', 'equip', 'remove']) action!: 'buy' | 'equip' | 'remove';
 }
 
+export class NoticeDto {
+  @IsUUID() attempt!: string;
+  @IsUUID() fishId!: string;
+  @IsArray() @ArrayMinSize(2) @ArrayMaxSize(2) @IsNumber({}, { each: true }) fishAt!: number[];
+}
 export class CastDto extends BaitPurchaseDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(2)
+  @IsNumber({}, { each: true })
+  aim?: number[];
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(2)
+  @IsNumber({}, { each: true })
+  fishAt?: number[];
   @IsInt() @Min(0) @Max(5) station!: number;
   @IsOptional() @IsUUID() fishId?: string;
 }

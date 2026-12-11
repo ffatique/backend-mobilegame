@@ -20,6 +20,7 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PierService } from './pier.service';
 import {
   CastDto,
+  NoticeDto,
   FinishDto,
   ActionDto,
   FriendDto,
@@ -53,6 +54,13 @@ export class PierController {
     @Body() dto: CastDto,
   ) {
     return this.pier.cast(u.id, dto, version === '2');
+  }
+  @Post('notice') notice(
+    @Headers('x-pier-version') version: string,
+    @CurrentUser() u: { id: string },
+    @Body() dto: NoticeDto,
+  ) {
+    return this.pier.notice(u.id, dto, version === '2');
   }
   @Post('finish') finish(
     @Headers('x-pier-version') version: string,
