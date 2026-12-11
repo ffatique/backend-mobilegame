@@ -238,6 +238,10 @@ model PierSwimmer {
 }
 
 model PierAttempt {
+  aimX          Float?
+  aimZ          Float?
+  fishStation   Int?
+  noticedAt     DateTime? @db.Timestamptz(6)
   version       Int       @default(1)
   playerId      String    @db.Uuid
   player        User      @relation(fields: [playerId], references: [id], onDelete: Cascade)

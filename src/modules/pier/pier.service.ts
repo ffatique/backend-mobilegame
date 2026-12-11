@@ -11,6 +11,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   type CastDto,
+  type NoticeDto,
   type FinishDto,
   type ActionDto,
   type WardrobeDto,
@@ -31,6 +32,10 @@ type Attempt = Omit<Specimen, 'id'> & {
   id: string;
   fishId: string | null;
   canLand: boolean;
+  aimX: number | null;
+  aimZ: number | null;
+  fishStation: number | null;
+  noticedAt: Date | null;
   outcome: Outcome | null;
   finishKey: string | null;
   passAvailable: boolean;
@@ -95,7 +100,7 @@ export class PierService {
 
   private async expire(tx: Prisma.TransactionClient, id: string) {
     await tx.$executeRaw`UPDATE pier_attempts SET outcome='expired',"closedAt"=now()
-      WHERE "playerId"=${id}::uuid AND outcome IS NULL AND "openedAt" <= now()-interval '3 minutes'`;
+      WHERE "playerId"=${id}::uuid AND outcome IS NULL AND GREATEST("openedAt","noticedAt") <= now()-interval '3 minutes'`;
   }
 
   async school(id: string, v2 = false) {
@@ -152,12 +157,96 @@ export class PierService {
     });
   }
 
-  private available(fish: Specimen, p: FishingProgress, night: boolean, sky: number) {
+  private available(
+    fish: Pick<Specimen, 'species' | 'station'>,
+    p: FishingProgress,
+    night: boolean,
+    sky: number,
+  ) {
     if (fish.species === 8) return night || sky === 1;
     if (fish.species === 10) return !night && sky !== 1;
     if (fish.species === 3 || fish.species === 5)
       return (fish.species === 5) === night && p.pass(fish.station) >= 3;
     return true;
+  }
+
+  private async castTarget(
+    tx: Prisma.TransactionClient,
+    owner: string,
+    progress: FishingProgress,
+    station: number,
+    fishId: string,
+    aim: number[] | undefined,
+    fishAt: number[] | undefined,
+    now: Date,
+  ) {
+    const fish = await tx.pierSwimmer.findFirst({ where: { playerId: owner, id: fishId } });
+    if (
+      !fish ||
+      !progress.unlocked(fish.station) ||
+      !this.available(fish, progress, nightAt(now), skyAt(now))
+    )
+      throw new ConflictException('Reload school');
+    if (aim && fishAt) {
+      const tolerance = 0.001;
+      if (
+        Math.hypot(fishAt[0], fishAt[1]) > progress.rodRange + tolerance ||
+        Math.hypot(fishAt[0] - aim[0], fishAt[1] - aim[1]) > 0.88 + tolerance
+      )
+        throw new ConflictException('Swimmer outside cast reach');
+    } else if (aim || fishAt || fish.station !== station)
+      throw new ConflictException('Missing cast position');
+    if (!progress.hasRoom(fish.percentile)) throw new ConflictException('Basket full');
+    return fish;
+  }
+
+  async notice(id: string, dto: NoticeDto, v2: boolean) {
+    if (!v2) throw new ConflictException('Update required');
+    return this.db.$transaction(async (tx) => {
+      const save = await this.load(tx, id, true);
+      const p = new FishingProgress(save.snapshot);
+      await this.expire(tx, id);
+      const where = { playerId_id: { playerId: id, id: dto.attempt } };
+      const attempt = await tx.pierAttempt.findUnique({ where });
+      if (
+        !attempt ||
+        attempt.outcome ||
+        attempt.aimX === null ||
+        attempt.aimZ === null ||
+        attempt.station !== p.activeStation
+      )
+        throw new ConflictException('Cast unavailable');
+      if (attempt.fishId) {
+        if (attempt.fishId !== dto.fishId) throw new ConflictException('Fish already reserved');
+        return { fishId: attempt.fishId };
+      }
+      const now = new Date();
+      const fish = await this.castTarget(
+        tx,
+        id,
+        p,
+        attempt.station,
+        dto.fishId,
+        [attempt.aimX, attempt.aimZ],
+        dto.fishAt,
+        now,
+      );
+      await tx.pierAttempt.update({
+        where,
+        data: {
+          fishId: fish.id,
+          fishStation: fish.station,
+          noticedAt: now,
+          species: fish.species,
+          rare: fish.rare,
+          percentile: fish.percentile,
+          length: fish.length,
+          grams: fish.grams,
+          passAvailable: attempt.station === 1 ? !nightAt(now) : nightAt(now),
+        },
+      });
+      return { fishId: fish.id };
+    });
   }
 
   async cast(id: string, dto: CastDto, v2 = false) {
@@ -170,7 +259,12 @@ export class PierService {
           Attempt[]
         >`SELECT * FROM pier_attempts WHERE "playerId"=${id}::uuid AND id=${dto.key}::uuid`;
         if (prior) {
-          if (prior.station !== dto.station || prior.fishId !== (dto.fishId ?? null))
+          if (
+            prior.station !== dto.station ||
+            (prior.noticedAt ? null : prior.fishId) !== (dto.fishId ?? null) ||
+            prior.aimX !== (dto.aim?.[0] ?? null) ||
+            prior.aimZ !== (dto.aim?.[1] ?? null)
+          )
             throw new ConflictException('Cast key already used');
           Logger.log({ event: 'pier.cast.replay', player: id, attempt: prior.id });
           return { id: prior.id, outcome: prior.outcome, bait: state.bait + state.bonusBait };
@@ -182,19 +276,33 @@ export class PierService {
           throw new ConflictException({ code: 'OUT_OF_BAIT', message: 'Out of bait' });
         if (open || !p.unlocked(dto.station) || (v2 && dto.station !== p.activeStation))
           throw new ConflictException('Cast unavailable');
-        let fish: Specimen | undefined;
-        const night = nightAt(new Date());
-        if (dto.fishId) {
-          [fish] = await tx.$queryRaw<
-            Specimen[]
-          >`SELECT * FROM pier_schools WHERE "playerId"=${id}::uuid AND id=${dto.fishId}::uuid AND station=${dto.station}`;
-          if (!fish || !this.available(fish, p, night, skyAt(new Date())))
-            throw new ConflictException('Reload school');
-        }
+        const now = new Date();
+        const night = nightAt(now);
+        if (dto.aim && (!v2 || Math.hypot(...dto.aim) > p.rodRange + 0.001))
+          throw new ConflictException('Float outside rod reach');
+        if (!dto.fishId && dto.fishAt) throw new ConflictException('Missing swimmer');
+        const fish = dto.fishId
+          ? await this.castTarget(tx, id, p, dto.station, dto.fishId, dto.aim, dto.fishAt, now)
+          : null;
         if (!p.hasRoom(fish?.percentile ?? 0)) throw new ConflictException('Basket full');
-        await tx.$executeRaw`INSERT INTO pier_attempts ("playerId",id,station,"fishId",species,rare,percentile,length,grams,"passAvailable", version)
-        VALUES (${id}::uuid,${dto.key}::uuid,${dto.station},${fish?.id ?? null}::uuid,${fish?.species ?? null},${fish?.rare ?? null},
-        ${fish?.percentile ?? null},${fish?.length ?? null},${fish?.grams ?? null},${dto.station === 1 ? !night : night},${v2 ? 2 : 1})`;
+        await tx.pierAttempt.create({
+          data: {
+            playerId: id,
+            id: dto.key,
+            station: dto.station,
+            aimX: dto.aim?.[0],
+            aimZ: dto.aim?.[1],
+            fishId: fish?.id,
+            fishStation: fish?.station,
+            species: fish?.species,
+            rare: fish?.rare,
+            percentile: fish?.percentile,
+            length: fish?.length,
+            grams: fish?.grams,
+            passAvailable: dto.station === 1 ? !night : night,
+            version: v2 ? 2 : 1,
+          },
+        });
         if (!v2)
           await tx.pierSave.update({
             where: { playerId: id },
@@ -222,7 +330,7 @@ export class PierService {
         await this.expire(tx, id);
         const [a] = await tx.$queryRaw<
           Attempt[]
-        >`SELECT *, clock_timestamp() >= "openedAt" + interval '3.2 seconds' AS "canLand" FROM pier_attempts WHERE "playerId"=${id}::uuid AND id=${dto.attempt}::uuid`;
+        >`SELECT *, clock_timestamp() >= GREATEST("openedAt","noticedAt") + interval '3.2 seconds' AS "canLand" FROM pier_attempts WHERE "playerId"=${id}::uuid AND id=${dto.attempt}::uuid`;
         if (!a) throw new NotFoundException();
         const outcome: Outcome = dto.outcome;
         let record = false;
@@ -267,12 +375,11 @@ export class PierService {
           await tx.$executeRaw`DELETE FROM pier_schools WHERE id=${f.id}::uuid`;
           await this.putFish(tx, id, [specimen(f.species, f.slot, f.station, state.lure)]);
         }
-        p.advance(
-          a.station,
-          outcome === 'caught',
-          a.species === 3 || a.species === 5,
-          a.passAvailable,
-        );
+        const habitat = a.fishStation ?? a.station;
+        const passingFish = a.species === 3 || a.species === 5;
+        const caught = outcome === 'caught';
+        p.advance(a.station, caught, passingFish && habitat === a.station, a.passAvailable);
+        if (passingFish && habitat !== a.station) p.advance(habitat, caught, true, true);
         await tx.pierSave.update({
           where: { playerId: id },
           data: { snapshot: p.encode(), revision: { increment: 1 }, mutation: dto.key },
