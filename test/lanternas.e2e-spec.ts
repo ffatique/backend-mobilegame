@@ -349,4 +349,54 @@ describe('My Little Pier 2.0 with PostgreSQL', () => {
       await db.pierGuestWallet.deleteMany({ where: { installation: hash } });
     }
   });
+
+  it('allows timed guest offers before five plays and enforces signed credits and quota', async () => {
+    const credential = 'Installation ' + randomBytes(32).toString('hex');
+    const hash = createHash('sha256').update(credential).digest('hex');
+    const session = randomUUID();
+    const path = '/rewards/guest/offer/' + session + '/0';
+    const timed = () => get(path, credential).set('X-Pier-Invites', 'time').expect(200);
+    try {
+      expect((await get(path, credential)).body.milestone).toBe(0);
+      for (let n = 0; n < 4; n++) {
+        const { milestone, slots } = (await timed()).body;
+        expect(milestone % 5).not.toBe(0);
+        expect(slots).toBe(4 - n);
+        const key = randomUUID();
+        const reserve = () =>
+          post('/rewards/guest/ad', { session, key, milestone }, credential)
+            .set('X-Pier-Invites', 'time')
+            .expect(201);
+        expect((await reserve()).body.ticket).toBe(key);
+        expect((await reserve()).body.ticket).toBe(key);
+        await reward(key, true);
+      }
+      expect((await timed()).body).toMatchObject({ slots: 0, milestone: 0 });
+      expect((await get('/rewards/guest/availability', credential)).body.gems).toBe(8);
+    } finally {
+      await db.baitOperation.deleteMany({ where: { installation: hash } });
+      await db.pierGuestWallet.deleteMany({ where: { installation: hash } });
+    }
+  });
+
+  it('offers a timed ticket to an account without waiting for a fifth play', async () => {
+    const user = await db.user.create({
+      data: { provider: 'GOOGLE_PLAY', providerUserId: randomUUID(), name: 'Timed' },
+    });
+    const token = 'Bearer ' + app.get(JwtService).sign({ sub: user.id });
+    try {
+      const path = '/pier/bait/offer';
+      expect((await get(path, token).expect(200)).body.milestone).toBe(0);
+      const timed = () => get(path, token).set('X-Pier-Invites', 'time').expect(200);
+      const { milestone } = (await timed()).body;
+      expect(milestone).toBeGreaterThan(0);
+      const key = randomUUID();
+      await post('/pier/bait/ad', { key, milestone }, token)
+        .set('X-Pier-Invites', 'time')
+        .expect(201);
+      expect((await timed()).body.ticket).toBe(key);
+    } finally {
+      await db.user.delete({ where: { id: user.id } });
+    }
+  });
 });

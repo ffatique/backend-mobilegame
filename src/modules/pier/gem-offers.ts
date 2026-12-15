@@ -8,7 +8,12 @@ export const gemReward = 2;
 export const dailyLimit = 4;
 
 // Call with the account save or guest wallet locked before reserving.
-export async function gemOffer(tx: Prisma.TransactionClient, owner: Owner, automatic = false) {
+export async function gemOffer(
+  tx: Prisma.TransactionClient,
+  owner: Owner,
+  automatic = false,
+  timed = false,
+) {
   const day = todayUtc();
   let plays: number;
   let today: number;
@@ -21,9 +26,21 @@ export async function gemOffer(tx: Prisma.TransactionClient, owner: Owner, autom
       (await tx.pierGuestWallet.findUnique({ where: owner, select: { plays: true } }))?.plays ?? 0;
     today = await tx.pierGuestPlay.count({ where: { ...owner, completedAt: { gte: day } } });
   }
-  const milestone = plays - (plays % 5);
+  let milestone = plays - (plays % 5);
   const kind = 'playerId' in owner ? 'ad' : 'guest';
   const reservations = await tx.baitOperation.count({ where: { ...owner, day, kind } });
+  // Only the HUD schedules invitations. The server still owns reservations and SSV grants.
+  // Timed keys never overlap the multiples of five used by older builds.
+  if (timed) {
+    const first = Math.floor(day.getTime() / 86400000) * 10 + 1;
+    const last = await tx.baitOperation.findFirst({
+      where: { ...owner, kind, version: 2, milestone: { gte: first, lt: first + dailyLimit } },
+      orderBy: { milestone: 'desc' },
+      select: { milestone: true },
+    });
+    milestone = (last?.milestone ?? first - 1) + 1;
+    if (milestone >= first + dailyLimit) milestone = 0;
+  }
   const reserved = milestone
     ? await tx.baitOperation.findFirst({
         where: { ...owner, milestone, kind, version: 2 },
@@ -53,6 +70,7 @@ export async function reserveGemAd(
   key: string,
   milestone: number,
   session?: string,
+  timed = false,
 ) {
   const prior = await tx.baitOperation.findUnique({ where: { id: key } });
   if (prior) {
@@ -66,7 +84,7 @@ export async function reserveGemAd(
       throw new ConflictException('Offer already closed');
     return { ticket: key };
   }
-  const available = await gemOffer(tx, owner);
+  const available = await gemOffer(tx, owner, false, timed);
   if (!available.milestone || available.milestone !== milestone)
     throw new ConflictException('No offer available');
   if (available.ticket) return { ticket: available.ticket };
