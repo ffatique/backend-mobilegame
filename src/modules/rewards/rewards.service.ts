@@ -101,7 +101,7 @@ export class RewardsService {
     });
   }
 
-  async guestAvailability(token?: string, v2 = false) {
+  async guestAvailability(token?: string, v2 = false, timed = false) {
     const installation = this.installation(token);
     if (v2)
       return this.prisma.$transaction(async (tx) => {
@@ -110,15 +110,15 @@ export class RewardsService {
           where: { installation },
           select: guestFields,
         });
-        return { ...(await gemOffer(tx, { installation })), ...wallet };
+        return { ...(await gemOffer(tx, { installation }, false, timed)), ...wallet };
       });
     const day = new Date(new Date().toISOString().slice(0, 10));
     const used = await this.prisma.baitOperation.count({ where: { installation, day } });
     return { slots: Math.max(0, 3 - used) };
   }
 
-  async guestOffer(token: string, session: string, milestone: number, v2 = false) {
-    if (v2) return this.guestAvailability(token, true);
+  async guestOffer(token: string, session: string, milestone: number, v2 = false, timed = false) {
+    if (v2) return this.guestAvailability(token, true, timed);
     const { slots } = await this.guestAvailability(token);
     if (!slots || milestone < 5 || milestone > 2147483647 || milestone % 5)
       return { milestone: 0, slots };
@@ -128,12 +128,19 @@ export class RewardsService {
     return { milestone: used ? 0 : milestone, slots };
   }
 
-  async guestTicket(token: string, key: string, session: string, milestone: number, v2 = false) {
+  async guestTicket(
+    token: string,
+    key: string,
+    session: string,
+    milestone: number,
+    v2 = false,
+    timed = false,
+  ) {
     const installation = this.installation(token);
     if (v2)
       return this.prisma.$transaction(async (tx) => {
         await this.lockGuest(tx, installation);
-        return reserveGemAd(tx, { installation }, key, milestone, session);
+        return reserveGemAd(tx, { installation }, key, milestone, session, timed);
       });
     if (milestone % 5) throw new ConflictException('No offer available');
     return this.prisma.$transaction(async (tx) => {

@@ -59,18 +59,27 @@ export class RewardsController {
   }
   @Get('guest/offer/:session/:milestone') async guestOffer(
     @Headers('x-pier-version') version: string,
+    @Headers('x-pier-invites') invites: string,
     @Headers('authorization') token: string,
     @Param('session', ParseUUIDPipe) session: string,
     @Param('milestone', ParseIntPipe) milestone: number,
   ) {
-    return this.rewards.guestOffer(token, session, milestone, version === '2');
+    return this.rewards.guestOffer(token, session, milestone, version === '2', invites === 'time');
   }
   @Post('guest/ad') reserve(
     @Headers('x-pier-version') version: string,
+    @Headers('x-pier-invites') invites: string,
     @Headers('authorization') token: string,
     @Body() dto: GuestTicketDto,
   ) {
-    return this.rewards.guestTicket(token, dto.key, dto.session, dto.milestone, version === '2');
+    return this.rewards.guestTicket(
+      token,
+      dto.key,
+      dto.session,
+      dto.milestone,
+      version === '2',
+      invites === 'time',
+    );
   }
   @Post('guest/status') status(
     @Headers('x-pier-version') version: string,

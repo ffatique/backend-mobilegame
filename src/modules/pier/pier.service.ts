@@ -447,13 +447,13 @@ export class PierService {
       : { granted: !!ticket?.baitGranted, baitGranted: ticket?.baitGranted ?? 0 };
   }
 
-  async baitOffer(id: string, v2 = false) {
+  async baitOffer(id: string, v2 = false, timed = false) {
     return this.db.$transaction(async (tx) => {
       const save = await this.load(tx, id, v2);
       const used = await tx.baitOperation.count({
         where: { playerId: id, kind: 'ad', day: save.day },
       });
-      if (v2) return gemOffer(tx, { playerId: id });
+      if (v2) return gemOffer(tx, { playerId: id }, false, timed);
       return {
         slots: Math.max(0, 3 - used),
         milestone: await this.adOffer(tx, id, save.day, true),
@@ -484,10 +484,12 @@ export class PierService {
     kind: 'ad' | 'purchase',
     milestone?: number,
     v2 = false,
+    timed = false,
   ) {
     return this.db.$transaction(async (tx) => {
       const state = await this.load(tx, id, v2);
-      if (v2 && kind === 'ad') return reserveGemAd(tx, { playerId: id }, key, milestone!);
+      if (v2 && kind === 'ad')
+        return reserveGemAd(tx, { playerId: id }, key, milestone!, undefined, timed);
       const prior = await tx.baitOperation.findUnique({ where: { id: key } });
       if (prior) {
         if (

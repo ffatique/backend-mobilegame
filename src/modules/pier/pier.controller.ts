@@ -85,9 +85,10 @@ export class PierController {
   }
   @Get('bait/offer') baitOffer(
     @Headers('x-pier-version') version: string,
+    @Headers('x-pier-invites') invites: string,
     @CurrentUser() u: { id: string },
   ) {
-    return this.pier.baitOffer(u.id, version === '2');
+    return this.pier.baitOffer(u.id, version === '2', invites === 'time');
   }
   @Post('bait/purchase') buy(
     @Headers('x-pier-version') version: string,
@@ -105,10 +106,18 @@ export class PierController {
   }
   @Post('bait/ad') reserve(
     @Headers('x-pier-version') version: string,
+    @Headers('x-pier-invites') invites: string,
     @CurrentUser() u: { id: string },
     @Body() dto: AdTicketDto,
   ) {
-    return this.pier.baitOperation(u.id, dto.key, 'ad', dto.milestone, version === '2');
+    return this.pier.baitOperation(
+      u.id,
+      dto.key,
+      'ad',
+      dto.milestone,
+      version === '2',
+      invites === 'time',
+    );
   }
   @Get('history') history(
     @CurrentUser() u: { id: string },
